@@ -19,14 +19,22 @@ static QueueHandle_t alertOutputQueue = NULL;
 
 void HH_Watchdog_Stub_Task(void *pv);   //DECLARATION: tells the compiler this function exists in another file; must appear B4 the first line using 'HH_Watchdog_Stub_task'
 
-static void SkeletonTask(void *pv){
-    (void)pv;
-    uint32_t seq = 0;
-    for(;;){
-        hh_print("[SKELETON] seq=");
-        hh_print_u32(seq++);
-        hh_println("");
-        vTaskDelay(pdMS_TO_TICKS(250));
+#include "hh_telemetry.h"
+
+
+/* Temporary Display task to test Telemetry output queue */
+static void TestDisplayTask(void *pv)
+{
+    QueueHandle_t queue = (QueueHandle_t)pv;
+    TelemetryMessage_t received;
+
+    for (;;)
+    {
+        if (xQueueReceive(queue, &received, pdMS_TO_TICKS(250)) == pdPASS)
+        {
+            hh_println("[DISPLAY TEST] Received from Telemetry:");
+            hh_println(received.text);
+        }
     }
 }
 
@@ -37,10 +45,11 @@ void app_start(void){
     hh_println("[HawkHealth] group skeleton starting");
 	/* Remove Skeleton task after tasks incorporated*/
 	/* Everyone needs to give the Integrator their xTaskCreate line*/
-    xTaskCreate(SkeletonTask, "skel", 256, NULL, 2, NULL);
 
     /* JAL: creates the Alert queue and starts AlertTask. Keep for Alert output. */
     alertOutputQueue = xQueueCreate(1, sizeof(AlertStatus_t));
+
+    static QueueHandle_t telemetryOutputQueue = NULL;
 
     if (alertOutputQueue == NULL) {
         hh_println("[ALERT] queue creation failed");
@@ -49,6 +58,44 @@ void app_start(void){
         hh_println("[ALERT] task creation failed");
     }
     /* JAL: creates the Alert queue and starts AlertTask. Keep for Alert output. */
+    /* Create Telemetry output queue */
+    telemetryOutputQueue = xQueueCreate(4, sizeof(TelemetryMessage_t));
+
+    if (telemetryOutputQueue == NULL) {
+        hh_println("[TELEMETRY] Queue creation failed");
+    }
+    else if (xTaskCreate(TelemetryTask, "Telemetry", 512,
+                         telemetryOutputQueue, 2, NULL) != pdPASS) {
+        hh_println("[TELEMETRY] Task creation failed");
+    }
+    /* Temporary receiver to verify Telemetry queue */
+    if (telemetryOutputQueue != NULL) {
+        if (xTaskCreate(TestDisplayTask, "DisplayTest", 768,
+                        telemetryOutputQueue, 2, NULL) != pdPASS) {
+            hh_println("[DISPLAY TEST] Task creation failed");
+        }
+    }
+
+
+    /* VY: Create the filter startup */
+    sensorQueue = xQueueCreate(16, sizeof(SensorSample_t));
+
+    if (sensorQueue == NULL) {
+        hh_println("[SENSOR] queue creation failed");
+    } else if (xTaskCreate(SensorTask, "Sensor", 256, NULL, 3, NULL) != pdPASS) {
+        hh_println("[SENSOR] task creation failed");
+    } else if (!Filter_Init()) {
+        hh_println("[FILTER] filteredQueue creation failed");
+    } else if (xTaskCreate(FilterTask, "Filter", 256, NULL, 2, NULL) != pdPASS) {
+        hh_println("[FILTER] task creation failed");
+    }
+
+
+    /* Start Logger subsystem */
+    if (xTaskCreate(LoggerTask, "Logger", 512,
+                    NULL, 2, NULL) != pdPASS) {
+        hh_println("[LOGGER] Task creation failed");
+    }
 
 
     /* VY: Create the filter startup */
