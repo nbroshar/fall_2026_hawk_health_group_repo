@@ -3,12 +3,44 @@
 #include "hh_platform.h"
 #include "hh_watchdog.h"
 
-//blank form
 typedef struct {
-    uint8_t                  in_use; //field_1: 1= a task registered this channel
-    uint32_t				 timeout_ms;//field_2: how long a channel may go w/out a kick
-	TickType_t				 last_kick;//field_3: tick count @ most recent kick
-	Watchdog_ChannelStatus_t status;//field_4: UNUSED, OK, or TIMED_OUT
+    uint8_t                  in_use;      /* field_1: 1 = a task registered this channel */
+    uint32_t                 timeout_ms;  /* field_2: how long a channel may go without a kick */
+    TickType_t               last_kick;   /* field_3: tick count at the most recent kick */
+    Watchdog_ChannelStatus_t status;      /* field_4: UNUSED, OK, or TIMED_OUT */
+    const char *name;                     /* label printed when this channel times out */
+    Watchdog_TimeoutCb_t on_timeout;      /* function to call on timeout; NULL means the default action */
 } WatchdogChannel_t;
 
-static WatchdogChannel_t s_channel[WATCHDOG_MAX_CHANNELS];//array;static channel table
+/* Table where the watchdog stores what it knows about each channel.
+ * It must stay above every function that uses it, because C reads a file top to bottom. */
+static WatchdogChannel_t s_channels[WATCHDOG_MAX_CHANNELS];
+
+/* Watchdog_Register: a task calls this once and receives its handle (the channel number),
+ * or WATCHDOG_INVALID_HANDLE when registration fails. */
+WatchdogHandle_t Watchdog_Register(const Watchdog_ChannelConfig_t *config)
+{
+    if (config == NULL) {                     /* no config was given: check first, because reading through NULL crashes */
+        return WATCHDOG_INVALID_HANDLE;
+    }
+    if (config->timeout_ms < WATCHDOG_MIN_TIMEOUT_MS ||   /* timeout too small */
+        config->timeout_ms > WATCHDOG_MAX_TIMEOUT_MS) {   /* timeout too large */
+        return WATCHDOG_INVALID_HANDLE;
+    }
+
+    for (uint32_t index = 0u; index < WATCHDOG_MAX_CHANNELS; index++) {
+        taskENTER_CRITICAL();                 /* no other task may interrupt: checking the row and claiming it happen together */
+        if (s_channels[index].in_use == 0u) {
+            s_channels[index].in_use     = 1u;
+            s_channels[index].timeout_ms = config->timeout_ms;    /* copy the timeout from the caller's config */
+            s_channels[index].name       = config->name;          /* the header says Register copies what it needs, because the config may live on the caller's stack */
+            s_channels[index].on_timeout = config->on_timeout;    /* NULL means the default system action */
+            s_channels[index].last_kick  = xTaskGetTickCount();   /* counts as a first kick */
+            s_channels[index].status     = WATCHDOG_CH_OK;
+            taskEXIT_CRITICAL();
+            return (WatchdogHandle_t)index;   /* the channel number is the handle */
+        }
+        taskEXIT_CRITICAL();                  /* this row was taken: leave the critical section, try the next row */
+    }
+    return WATCHDOG_INVALID_HANDLE;           /* no free channel */
+}
