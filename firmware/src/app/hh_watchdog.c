@@ -44,7 +44,7 @@ WatchdogHandle_t Watchdog_Register(const Watchdog_ChannelConfig_t *config)
     }
     return WATCHDOG_INVALID_HANDLE;/*no free channel*/
 }
-/* Signature in .h: void Watchdog_Kick(WatchdogHandle_t handle) */
+/*Signature in .h: void Watchdog_Kick(WatchdogHandle_t handle) */
 void Watchdog_Kick(WatchdogHandle_t handle)
 {
     if (handle >= WATCHDOG_MAX_CHANNELS || s_channels[handle].in_use == 0u) {
@@ -55,11 +55,27 @@ void Watchdog_Kick(WatchdogHandle_t handle)
     taskEXIT_CRITICAL();
 }
 
-/* Signature in .h: Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle) */
-Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle)
+/*Signature in .h: Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle) */
+Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle)/*WatchdogHandle_t is uint8_t -> WatchdogHandle_t can be as large as 255*/
 {
     if (handle >= WATCHDOG_MAX_CHANNELS || s_channels[handle].in_use == 0u) {
         return WATCHDOG_CH_UNUSED;/*not registered, or a bad handle*/
     }
     return s_channels[handle].status;
+}
+
+/*Watchdog_Kick*/
+/*Subsystem proves its alive by 'kicking'*/
+/*Signature from .h: void Watchdog_Kick(WatchdogHandle_t handle);*/
+void Watchdog_Deregister(WatchdogHandle_t handle)
+{
+	if (handle >= WATCHDOG_MAX_CHANNELS || s_channels[handle].in_use == 0u) {
+		return;/*.h: invalid or deregistered handle is ignored*/
+	}
+	taskENTER_CRITICAL();
+	s_channels[handle].in_use = 0u;
+	s_channels[handle].status = WATCHDOG_CH_UNUSED;
+	s_channels[handle].timeout_ms = 0u;
+	s_channels[handle].last_kick = 0u;
+	taskEXIT_CRITICAL();
 }
