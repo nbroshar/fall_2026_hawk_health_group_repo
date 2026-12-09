@@ -68,30 +68,30 @@ requirements:
 typedef uint8_t WatchdogHandle_t;
 
 //Returned by Watchdog_Register() when registration fails (no free slot, config == NULL, or timeout_ms outside [MIN,MAX]
-#define WATCHDOG_INVALID_HANDLE ((WatchdogHandle_t) 0xFFu)
+#define WATCHDOG_INVALID_HANDLE ((WatchdogHandle_t) 0xFFu)/*Hex: FF -> Decimal: 255*/
 	
 	
 //How many channels can run at once; 2 spare slots for wiggle room
 //@ Ahmed/John: are the 3 sensors 3 tasks or 1 task?
-//@Jose: Does Config have any tasks?
+/*@Jose: Does Config have any tasks?*/
 #define WATCHDOG_MAX_CHANNELS (10u)
 
 
-//Callback run when a channel times out. Runs in WATCHDOG SUPERVISOR task.
+/*Callback run when a channel times out. Runs in WATCHDOG SUPERVISOR task.*/
 typedef void (*Watchdog_TimeoutCb_t)(WatchdogHandle_t handle, const char *name);
 
 
 
-/*Configuration for one channel (one task = one channel).
-Watchdog copies what it needs during Register, so struct may live on caller's stack. */
+/*Configuration for one channel (one task = one channel).*/
+/*Watchdog copies what it needs during Register, so struct may live on caller's stack. */
 typedef struct {
-    const char *name;                  // which subsystem this is; used for logging/debug
-    uint32_t timeout_ms;               // max time between kicks before a fault;
-                                       // must be within [WATCHDOG_MIN_TIMEOUT_MS, WATCHDOG_MAX_TIMEOUT_MS]                       
-    Watchdog_TimeoutCb_t  on_timeout;  // optional per-channel callback; NULL = use the default system action        
+    const char *name;                  /* which subsystem this is; used for logging/debug*/
+    uint32_t timeout_ms;               /* max time between kicks before a fault;*/
+                                       /* must be within [WATCHDOG_MIN_TIMEOUT_MS, WATCHDOG_MAX_TIMEOUT_MS]*/
+    Watchdog_TimeoutCb_t  on_timeout;  /* optional per-channel callback; NULL = use the default system action */
 } Watchdog_ChannelConfig_t;
 
-/** Health of one channel, as reported by Watchdog_GetChannelStatus(). */
+/* Health of one channel, as reported by Watchdog_GetChannelStatus(). */
 typedef enum {				  /*enum: one value, chosen from a list of names, unlike a 'struct' that's like a form w/several blanks*/
     WATCHDOG_CH_UNUSED = 0,   /* not registered (or deregistered / bad handle) */
     WATCHDOG_CH_OK,           /* kicking on time                               */
