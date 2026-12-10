@@ -22,18 +22,6 @@ void HH_Watchdog_Stub_Task(void *pv);   //DECLARATION: tells the compiler this f
 #include "hh_telemetry.h"
 
 
-static void SkeletonTask(void *pv){
-    (void)pv;
-    uint32_t seq = 0;
-    for(;;){
-        hh_print("[SKELETON] seq=");
-        hh_print_u32(seq++);
-        hh_println("");
-        vTaskDelay(pdMS_TO_TICKS(250));
-    }
-}
-
-
 /* Temporary Display task to test Telemetry output queue */
 static void TestDisplayTask(void *pv)
 {
@@ -42,7 +30,7 @@ static void TestDisplayTask(void *pv)
 
     for (;;)
     {
-        if (xQueueReceive(queue, &received, portMAX_DELAY) == pdPASS)
+        if (xQueueReceive(queue, &received, pdMS_TO_TICKS(250)) == pdPASS)
         {
             hh_println("[DISPLAY TEST] Received from Telemetry:");
             hh_println(received.text);
@@ -65,7 +53,6 @@ void app_start(void){
     hh_println("[HawkHealth] group skeleton starting");
 	/* Remove Skeleton task after tasks incorporated*/
 	/* Everyone needs to give the Integrator their xTaskCreate line*/
-    xTaskCreate(SkeletonTask, "skel", 256, NULL, 2, NULL);
 
     /* JAL: creates the Alert queue and starts AlertTask. Keep for Alert output. */
     alertOutputQueue = xQueueCreate(1, sizeof(AlertStatus_t));
@@ -118,7 +105,7 @@ void app_start(void){
   sensorQueue = xQueueCreate(16, sizeof(SensorSample_t));
   xTaskCreate(SensorTask, "Sensor", 256, NULL, 3, NULL);
   xTaskCreate(HH_Watchdog_Stub_Task, "watchdog", 256, NULL, 2, NULL);   //REGISTRATION: registers the task with the scheduler
-  xTaskCreate(DisplayTask, "Display", 256, NULL, 1, NULL);
- vTaskStartScheduler();//Starts FreeRTOS and never returns, so any xTaskCreate written AFTER it never returns, and those tasks would never exist.
+  xTaskCreate(DisplayTask, "Display", 256, alertOutputQueue, 1, NULL);
+  vTaskStartScheduler();//Starts FreeRTOS and never returns, so any xTaskCreate written AFTER it never returns, and those tasks would never exist.
 
 }
