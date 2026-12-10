@@ -3,16 +3,104 @@
 #include "queue.h"
 #include "hh_alert.h"
 #include "hh_platform.h"
+#include "hh_filter.h"
 
-static const AlertStatus_t samples[] = {
-    {36.8f, ALERT_NONE, 98.0f, ALERT_NONE, 75, ALERT_NONE},
-    {35.5f, ALERT_LOW, 93.0f, ALERT_LOW, 55, ALERT_LOW},
-    {38.5f, ALERT_HIGH, 98.0f, ALERT_NONE, 115, ALERT_HIGH},
-    {33.0f, ALERT_CRITICAL_LOW, 85.0f, ALERT_CRITICAL_LOW, 35, ALERT_CRITICAL_LOW},
-    {41.0f, ALERT_CRITICAL_HIGH, 98.0f, ALERT_NONE, 180, ALERT_CRITICAL_HIGH},
-    {109.3f, ALERT_CRITICAL_HIGH, 56.1f, ALERT_CRITICAL_LOW, 35, ALERT_CRITICAL_LOW},
-    {36.8f, ALERT_NONE, 110.0f, ALERT_CRITICAL_HIGH, 200, ALERT_CRITICAL_HIGH}
+/* Demo defaults loaded automatically on every boot.
+ * COMMAND/CONFIG can update these through Alert_SetThresholds().
+ */
+static AlertThresholds_t thresholds = {
+    .temp_critical_low  = 35.0f,
+    .temp_low           = 36.0f,
+    .temp_high          = 38.0f,
+    .temp_critical_high = 39.5f,
+
+    .spo2_critical_low = 90.0f,
+    .spo2_low          = 95.0f,
+
+    .hr_critical_low  = 40.0f,
+    .hr_low           = 60.0f,
+    .hr_high          = 101.0f,
+    .hr_critical_high = 140.0f
 };
+
+bool Alert_GetThresholds(AlertThresholds_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+
+    /* Read one complete set of settings. */
+    taskENTER_CRITICAL();
+    *out = thresholds;
+    taskEXIT_CRITICAL();
+
+    return true;
+}
+
+bool Alert_SetThresholds(const AlertThresholds_t *settings)
+{
+    if (settings == NULL) {
+        return false;
+    }
+
+    AlertThresholds_t next = *settings;
+
+    /* Reject unordered limits and limits outside Filter's ranges.
+     * These comparisons also reject NaN and infinity.
+     */
+    bool valid =
+        next.temp_critical_low >= FILTER_TEMP_MIN_C &&
+        next.temp_critical_low < next.temp_low &&
+        next.temp_low < next.temp_high &&
+        next.temp_high < next.temp_critical_high &&
+        next.temp_critical_high <= FILTER_TEMP_MAX_C &&
+
+        next.spo2_critical_low >= FILTER_SPO2_MIN_PCT &&
+        next.spo2_critical_low < next.spo2_low &&
+        next.spo2_low <= FILTER_SPO2_MAX_PCT &&
+
+        next.hr_critical_low >= FILTER_HR_MIN_BPM &&
+        next.hr_critical_low < next.hr_low &&
+        next.hr_low < next.hr_high &&
+        next.hr_high < next.hr_critical_high &&
+        next.hr_critical_high <= FILTER_HR_MAX_BPM;
+
+    if (!valid) {
+        return false;
+    }
+
+    /* Replace all settings together. */
+    taskENTER_CRITICAL();
+    thresholds = next;
+    taskEXIT_CRITICAL();
+
+    return true;
+}
+
+static AlertLevel_t range_level(float value,
+                                float critical_low,
+                                float low,
+                                float high,
+                                float critical_high)
+{
+    if (value < critical_low) {
+        return ALERT_CRITICAL_LOW;
+    }
+
+    if (value < low) {
+        return ALERT_LOW;
+    }
+
+    if (value >= critical_high) {
+        return ALERT_CRITICAL_HIGH;
+    }
+
+    if (value >= high) {
+        return ALERT_HIGH;
+    }
+
+    return ALERT_NONE;
+}
 
 static const char *level_name(AlertLevel_t level)
 {
@@ -38,20 +126,64 @@ static void print_decimal(float value)
 void AlertTask(void *pv)
 {
     QueueHandle_t output = (QueueHandle_t)pv;
-    uint32_t index = 0;
-    const uint32_t count = sizeof(samples) / sizeof(samples[0]);
+    FilteredSample_t sample;
+    AlertThresholds_t limits;
 
-    if (output == NULL) {
-        hh_println("[ALERT] missing output queue");
+    if (filteredQueue == NULL || output == NULL) {
+        hh_println("[ALERT] missing input or output queue");
         vTaskDelete(NULL);
         return;
     }
 
     for (;;) {
-        AlertStatus_t status = samples[index];
+        /* Wait up to 250 ms for a reading from Filter. */
+        if (xQueueReceive(filteredQueue, &sample,
+                          pdMS_TO_TICKS(250)) != pdPASS) {
+            continue;
+        }
 
+        /* Use the same settings snapshot for all three vitals. */
+        Alert_GetThresholds(&limits);
+
+        AlertStatus_t status;
+
+        status.temp_c = sample.ftemp_c;
+        status.tempAlert = range_level(
+            sample.ftemp_c,
+            limits.temp_critical_low,
+            limits.temp_low,
+            limits.temp_high,
+            limits.temp_critical_high
+        );
+
+        status.spo2_pct = sample.fspo2_pct;
+
+        if (sample.fspo2_pct < limits.spo2_critical_low) {
+            status.spo2Alert = ALERT_CRITICAL_LOW;
+        } else if (sample.fspo2_pct < limits.spo2_low) {
+            status.spo2Alert = ALERT_LOW;
+        } else {
+            status.spo2Alert = ALERT_NONE;
+        }
+
+        status.hr_bpm = (uint16_t)sample.fhr_bpm;
+        status.hrAlert = range_level(
+            sample.fhr_bpm,
+            limits.hr_critical_low,
+            limits.hr_low,
+            limits.hr_high,
+            limits.hr_critical_high
+        );
+
+        /* Keep the latest status available for Display. */
         if (xQueueOverwrite(output, &status) == pdPASS) {
-            hh_print("[ALERT STUB] temp=");
+            hh_print("[ALERT] seq=");
+            hh_print_u32(sample.seq);
+
+            hh_print(" t_ms=");
+            hh_print_u32(sample.t_ms);
+
+            hh_print(" temp=");
             print_decimal(status.temp_c);
             hh_print(" C ");
             hh_print(level_name(status.tempAlert));
@@ -66,16 +198,9 @@ void AlertTask(void *pv)
             hh_print(" bpm ");
             hh_print(level_name(status.hrAlert));
 
-            if (index >= 5) {
-                hh_print(" | Clear Outlier");
-            }
-
             hh_println("");
         } else {
             hh_println("[ALERT] queue write failed");
         }
-
-        index = (index + 1) % count;
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

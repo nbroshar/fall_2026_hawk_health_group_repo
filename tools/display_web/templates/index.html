@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HawkHealth Display</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">HawkHealth</div>
+    <div class="meta">Patient ID: <b>PAT-001</b></div>
+    <div class="meta" id="clock"></div>
+    <div id="overall" class="off">OVERALL: --</div>
+  </header>
+
+  <div class="main">
+    <div class="cards">
+      <div class="card off" id="card-temp">
+        <h2>Temperature</h2>
+        <div class="val"><span>--</span><small>°C</small></div>
+        <div class="badge off">--</div>
+        <canvas></canvas>
+        <div class="axis"><span>-5m</span><span>Now</span></div>
+      </div>
+      <div class="card off" id="card-hr">
+        <h2>Heart Rate</h2>
+        <div class="val"><span>--</span><small>bpm</small></div>
+        <div class="badge off">--</div>
+        <canvas></canvas>
+        <div class="axis"><span>-5m</span><span>Now</span></div>
+      </div>
+      <div class="card off" id="card-spo2">
+        <h2>SpO₂</h2>
+        <div class="val"><span>--</span><small>%</small></div>
+        <div class="badge off">--</div>
+        <canvas></canvas>
+        <div class="axis"><span>-5m</span><span>Now</span></div>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="panel"><h3 id="alerts-title">Active Alerts (0)</h3><ul id="alerts"></ul></div>
+      <div class="panel"><h3>Sensor Status</h3><ul id="sensors"></ul></div>
+      <div class="panel"><h3>System Health</h3><ul id="health"></ul></div>
+    </div>
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='dashboard.js') }}"></script>
+</body>
+</html>

@@ -75,7 +75,7 @@ static void show(const AlertStatus_t *s)
 {
     bool bad = !temp_ok(s->temp_c) || !spo2_ok(s->spo2_pct) || !hr_ok(s->hr_bpm);
 
-    hh_print("[DISPLAY STUB] temp=");
+    hh_print("[DISPLAY] temp=");
     print_float(s->temp_c);
     hh_print(" C ");
     hh_print(temp_ok(s->temp_c) ? lvl(s->tempAlert) : "BAD");
@@ -97,15 +97,17 @@ static void show(const AlertStatus_t *s)
 
 void DisplayTask(void *pv)
 {
-    (void)pv;
+    QueueHandle_t alertQ = (QueueHandle_t)pv;   /* ALERT's output queue, or NULL */
     uint32_t i = 0;
     AlertStatus_t in;
 
     displayQ = xQueueCreate(1, sizeof(AlertStatus_t));
     if (displayQ == NULL) {
-        hh_println("[DISPLAY STUB] queue create failed");
-        vTaskDelete(NULL);
+        hh_println("[DISPLAY] queue create failed");
     }
+
+    hh_println(alertQ ? "[DISPLAY] reading ALERT queue"
+                      : "[DISPLAY] no ALERT queue given: STUB mode (fake data)");
 
 #if DISPLAY_USE_WATCHDOG
     Watchdog_ChannelConfig_t cfg = { "DISPLAY", 500u, NULL };
@@ -113,19 +115,33 @@ void DisplayTask(void *pv)
 #endif
 
     for (;;) {
-        display_post_alert(&fake_data[i]);
-        i = (i + 1) % FAKE_COUNT;
+        bool got = false;
 
-        if (xQueueReceive(displayQ, &in, pdMS_TO_TICKS(DISPLAY_REFRESH_PERIOD_MS)) == pdPASS) {
+        if (alertQ != NULL) {
+            /* REAL: wait for ALERT's next judged reading, but never forever */
+            got = (xQueueReceive(alertQ, &in,
+                                 pdMS_TO_TICKS(DISPLAY_REFRESH_PERIOD_MS)) == pdPASS);
+        } else {
+            /* STUB: feed ourselves the next fake reading */
+            display_post_alert(&fake_data[i]);
+            i = (i + 1) % FAKE_COUNT;
+            vTaskDelay(pdMS_TO_TICKS(DISPLAY_REFRESH_PERIOD_MS));
+        }
+
+        /* Anything pushed via display_post_alert() (newest only) */
+        if (!got && displayQ != NULL) {
+            got = (xQueueReceive(displayQ, &in, 0) == pdPASS);
+        }
+
+        if (got) {
             show(&in);
         } else {
-            hh_println("[DISPLAY STUB] no data (timeout)");
+            hh_println("[DISPLAY] no data (timeout)");
         }
 
         heartbeat++;
 #if DISPLAY_USE_WATCHDOG
         Watchdog_Kick(wd);
 #endif
-        vTaskDelay(pdMS_TO_TICKS(DISPLAY_REFRESH_PERIOD_MS));
     }
 }
