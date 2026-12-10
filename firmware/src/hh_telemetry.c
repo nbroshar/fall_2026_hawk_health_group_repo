@@ -13,7 +13,7 @@
 #include "hh_telemetry.h"
 #include "hh_platform.h"
 
-/* Generate random fake data to simulate Alert subsystem output */
+/* Generate random fake data to simulate Alert subsystem output
 static AlertStatus_t GenerateFakeAlert(void)
 {
     AlertStatus_t data;
@@ -24,12 +24,12 @@ static AlertStatus_t GenerateFakeAlert(void)
 
     data.hr_bpm = 40 + (rand() % 141);
 
-    /* Random alert level selected*/
+    /* Random alert level selected
     data.tempAlert = (AlertLevel_t)(rand() % 5);
     data.spo2Alert = (AlertLevel_t)(rand() % 5);
     data.hrAlert = (AlertLevel_t)(rand() % 5);
 
-    /* Occasionally generate negative values to test error handling */
+    /* Occasionally generate negative values to test error handling
     if ((rand() % 20) == 0) {
         data.temp_c = -5.0f;
     }
@@ -40,6 +40,7 @@ static AlertStatus_t GenerateFakeAlert(void)
 
     return data;
 }
+
 
 /* Convert alert enum values into readable strings */
 static const char *AlertToString(AlertLevel_t alert)
@@ -163,32 +164,44 @@ static void PrintTelemetry(const char *message)
 /* Telemetry FreeRTOS task */
 void TelemetryTask(void *pv)
 {
-    QueueHandle_t outputQueue = (QueueHandle_t)pv;
+	TelemetryQueues_t *queues = (TelemetryQueues_t *)pv;
 
     TelemetryData_t telemetryData;
     TelemetryMessage_t message;
 
     for (;;)
-    {
-        /* Generate simulated Alert subsystem data */
-        telemetryData.alertStatus = GenerateFakeAlert();
+     {
+         // telemetryData.alertStatus = GenerateFakeAlert();
 
-        /* Timestamp TBA */
-        telemetryData.time_ms = 0;
+         /* Receive Alert subsystem output */
+         if (xQueueReceive(queues->alertQueue,
+                           &telemetryData.alertStatus,
+                           portMAX_DELAY) == pdPASS)
+         {
+             /* Timestamp TBA */
+             telemetryData.time_ms = 0;
 
-        /* Format data into the queue message */
-        FormatTelemetry(&telemetryData,
-                        message.text,
-                        sizeof(message.text));
+             /* Format received Alert data */
+             FormatTelemetry(&telemetryData,
+                             message.text,
+                             sizeof(message.text));
 
-        /* Send formatted message to the output queue */
-        if (xQueueSend(outputQueue, &message, 0) != pdPASS) {
-            hh_println("[TELEMETRY] Output queue full");
-        }
+             /* Send formatted message to Display */
+             if (xQueueSend(queues->displayQueue,
+                            &message, 0) != pdPASS)
+             {
+                 hh_println("[TELEMETRY] Display queue full");
+             }
 
-        /* Print message to Renode to test */
-        PrintTelemetry(message.text);
+             /* Send formatted message to Logger */
+             if (xQueueSend(queues->loggerQueue,
+                            &message, 0) != pdPASS)
+             {
+                 hh_println("[TELEMETRY] Logger queue full");
+             }
 
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-}
+             /* Print for Renode verification */
+             PrintTelemetry(message.text);
+         }
+     }
+ }

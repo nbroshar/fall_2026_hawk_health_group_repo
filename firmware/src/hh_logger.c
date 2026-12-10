@@ -9,39 +9,7 @@
 #include "hh_platform.h"
 
 
-/* Generate fake Telemetry messages for Logger testing */
-static TelemetryMessage_t GenerateFakeLog(void)
-{
-    static uint32_t sample = 0;
 
-    static const char *fakeMessages[] = {
-        "Temp: 36.8 Celsius, Alert: NONE\n"
-        "Blood Oxygen Level: 98.0%, Alert: NONE\n"
-        "Heart Rate: 75 BPM, Alert: NONE\n",
-
-        "Temp: 39.2 Celsius, Alert: HIGH\n"
-        "Blood Oxygen Level: 92.5%, Alert: LOW\n"
-        "Heart Rate: 115 BPM, Alert: HIGH\n",
-
-        "Temp: ERROR Celsius, Alert: CRITICAL LOW\n"
-        "Blood Oxygen Level: 88.0%, Alert: LOW\n"
-        "Heart Rate: 45 BPM, Alert: CRITICAL LOW\n"
-    };
-
-    TelemetryMessage_t message;
-
-    /* Select a test message at random  */
-    const char *source =
-        fakeMessages[sample % 3];
-
-    /* Copy message into TelemetryMessage_t */
-    strncpy(message.text, source, sizeof(message.text) - 1);
-    message.text[sizeof(message.text) - 1] = '\0';
-
-    sample++;
-
-    return message;
-}
 
 /* Maximum number of stored telemetry records */
 #define MAX_LOG_RECORDS 100
@@ -80,31 +48,26 @@ void LoggerClear(void)
 /* Logger FreeRTOS task */
 void LoggerTask(void *pv)
 {
-    (void)pv;
-
+    QueueHandle_t inputQueue = (QueueHandle_t)pv;
     TelemetryMessage_t message;
 
     for (;;)
     {
-        /* Generate Telemetry data */
-        message = GenerateFakeLog();
-
-        /* Store the message in memory */
-        StoreLog(&message);
-
-        /* Verify the first record was saved in memory */
-        if (logCount == 1)
+        /* Wait for a message from Telemetry */
+    	if (xQueueReceive(inputQueue, &message, portMAX_DELAY) == pdPASS)
         {
-            hh_println("[LOGGER] Verified stored message:");
-            hh_println(logBuffer[0].text);
+            /* Store the received message */
+            StoreLog(&message);
+
+            if (logCount == 1)
+            {
+                hh_println("[LOGGER] Verified stored message:");
+                hh_println(logBuffer[0].text);
+            }
+
+            hh_print("[LOGGER] Stored record ");
+            hh_print_u32(logCount);
+            hh_println("/100");
         }
-
-        /* Confirm successful storage through UART */
-        hh_print("[LOGGER] Stored record ");
-        hh_print_u32(logCount);
-        hh_println("/100");
-
-        /* Wait one second before receiving another message */
-        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
