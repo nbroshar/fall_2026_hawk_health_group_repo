@@ -15,7 +15,6 @@
 
 /* JAL: Alert interface and output queue handle. Keep for AlertTask startup. */
 #include "hh_alert.h"
-static QueueHandle_t alertOutputQueue = NULL;
 /* JAL: Alert interface and output queue handle. Keep for AlertTask startup. */
 
 void HH_Watchdog_Stub_Task(void *pv);   //DECLARATION: tells the compiler this function exists in another file; must appear B4 the first line using 'HH_Watchdog_Stub_task'
@@ -40,6 +39,14 @@ static void TestDisplayTask(void *pv)
 }
 
 
+/* FreeRTOS queue handles */
+static QueueHandle_t alertOutputQueue = NULL;
+static QueueHandle_t telemetryOutputQueue = NULL;
+static QueueHandle_t loggerInputQueue = NULL;
+
+/* Queue connections for Telemetry */
+static TelemetryQueues_t telemetryQueues;
+
 void app_start(void){
   
     hh_platform_init();
@@ -49,9 +56,6 @@ void app_start(void){
 
     /* JAL: creates the Alert queue and starts AlertTask. Keep for Alert output. */
     alertOutputQueue = xQueueCreate(1, sizeof(AlertStatus_t));
-
-    static QueueHandle_t telemetryOutputQueue = NULL;
-
     if (alertOutputQueue == NULL) {
         hh_println("[ALERT] queue creation failed");
     } else if (xTaskCreate(AlertTask, "alert", 512,
@@ -59,16 +63,37 @@ void app_start(void){
         hh_println("[ALERT] task creation failed");
     }
     /* JAL: creates the Alert queue and starts AlertTask. Keep for Alert output. */
-    /* Create Telemetry output queue */
-    telemetryOutputQueue = xQueueCreate(4, sizeof(TelemetryMessage_t));
 
-    if (telemetryOutputQueue == NULL) {
+
+    telemetryOutputQueue = xQueueCreate(4, sizeof(TelemetryMessage_t));
+    loggerInputQueue = xQueueCreate(4, sizeof(TelemetryMessage_t));
+
+    if (telemetryOutputQueue == NULL || loggerInputQueue == NULL)
+    {
         hh_println("[TELEMETRY] Queue creation failed");
     }
-    else if (xTaskCreate(TelemetryTask, "Telemetry", 512,
-                         telemetryOutputQueue, 2, NULL) != pdPASS) {
-        hh_println("[TELEMETRY] Task creation failed");
+    else
+    {
+        /* Connect both queues to Telemetry */
+    	telemetryQueues.alertQueue = alertOutputQueue;
+        telemetryQueues.displayQueue = telemetryOutputQueue;
+        telemetryQueues.loggerQueue = loggerInputQueue;
+
+        /* Start Logger */
+        if (xTaskCreate(LoggerTask, "Logger", 512,
+                        loggerInputQueue, 2, NULL) != pdPASS)
+        {
+            hh_println("[LOGGER] Task creation failed");
+        }
+
+        /* Start Telemetry */
+        if (xTaskCreate(TelemetryTask, "Telemetry", 512,
+                        &telemetryQueues, 2, NULL) != pdPASS)
+        {
+            hh_println("[TELEMETRY] Task creation failed");
+        }
     }
+
     /* Temporary receiver to verify Telemetry queue */
     if (telemetryOutputQueue != NULL) {
         if (xTaskCreate(TestDisplayTask, "DisplayTest", 768,
@@ -77,27 +102,8 @@ void app_start(void){
         }
     }
 
-
-    /* VY: Create the filter startup */
-    sensorQueue = xQueueCreate(16, sizeof(SensorSample_t));
-
-    if (sensorQueue == NULL) {
-        hh_println("[SENSOR] queue creation failed");
-    } else if (xTaskCreate(SensorTask, "Sensor", 256, NULL, 3, NULL) != pdPASS) {
-        hh_println("[SENSOR] task creation failed");
-    } else if (!Filter_Init()) {
-        hh_println("[FILTER] filteredQueue creation failed");
-    } else if (xTaskCreate(FilterTask, "Filter", 256, NULL, 2, NULL) != pdPASS) {
-        hh_println("[FILTER] task creation failed");
-    }
-
-
-    /* Start Logger subsystem */
-    if (xTaskCreate(LoggerTask, "Logger", 512,
-                    NULL, 2, NULL) != pdPASS) {
-        hh_println("[LOGGER] Task creation failed");
-    }
-
+  sensorQueue = xQueueCreate(16, sizeof(SensorSample_t));
+  xTaskCreate(SensorTask, "Sensor", 256, NULL, 3, NULL);
   xTaskCreate(HH_Watchdog_Stub_Task, "watchdog", 256, NULL, 2, NULL);   //REGISTRATION: registers the task with the scheduler
   xTaskCreate(DisplayTask, "Display", 256, alertOutputQueue, 1, NULL);
   vTaskStartScheduler();//Starts FreeRTOS and never returns, so any xTaskCreate written AFTER it never returns, and those tasks would never exist.
