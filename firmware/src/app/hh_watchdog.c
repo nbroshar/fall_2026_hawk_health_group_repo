@@ -5,8 +5,27 @@
 #include "hh_platform.h"//provides: hh_print, hh_print_u32, hh_println
 #include "hh_watchdog.h"
 
-#define SUPERVISOR_PRIORITY 4u
+#define SUPERVISOR_PRIORITY 4u/*Used: by Watchdog_Init*/
 
+/* RCC_CSR (Reset and Clock Control, Control/Status Register): Memory map in RM0410 section 5.3.21*/
+#define RCC_CSR_REGISTER (*(volatile uint32_t *)0x40023874u)/*RCC base 0x40023800 + offset 0x74(RCC_CSR register)
+															  volatile = the value can change by
+															  itself, so read it fresh */
+															 /*"treat the number 0x40023874 as the address of a
+															  32-bit value, and read or write the value stored there."
+															  That is how the code reaches the chip's reset flags*/
+#define RCC_CSR_RMVF     (1u << 24)/*write 1: clear all the reset flags*/
+#define RCC_CSR_BORRSTF  (1u << 25)/*BORRSTF (Brown-Out Reset Flag), bit 25*/
+#define RCC_CSR_PINRSTF  (1u << 26)/*PINRSTF (Pin Reset Flag), bit 26: the reset button*/
+#define RCC_CSR_PORRSTF  (1u << 27)/*PORRSTF (Power-On Reset Flag), bit 27*/
+#define RCC_CSR_SFTRSTF  (1u << 28)/*SFTRSTF (Software Reset Flag), bit 28: firmware asked for it*/
+#define RCC_CSR_IWDGRSTF (1u << 29)/*IWDGRSTF (Independent Watchdog Reset Flag), bit 29*/
+#define RCC_CSR_WWDGRSTF (1u << 30)/*WWDGRSTF (Window Watchdog Reset Flag), bit 30*/
+#define RCC_CSR_LPWRRSTF (1u << 31)/*LPWRRSTF (Low-Power Reset Flag), bit 31*/
+
+static WatchdogResetReason_t s_reset_reason = WATCHDOG_RESET_UNKNOWN;/*static = private to this file.
+																	   Holds: reason that Watchdog_Init finds.
+																	   Starts: as UNKNOWN */
 /*--------------------------------------------------------------------------------------------*/
 typedef struct {
     uint8_t                  in_use;      /* field_1: 1 = a task registered this channel */
@@ -129,15 +148,71 @@ static void Watchdog_SupervisorTask(void *pv)
     }
 }
 /*--------------------------------------------------------------------------------------------*/
+/*Watchdog_ReadResetReason*/
+/*Helper: reads the chip's reset flags and picks one reasonr*/
+/*Reset value: what the register RCC_CSR (0x0E000000; written in hex "base 16") holds right after the chip powers up*/
+/*Reads the RCC_CSR flags and picks on reason. The specific causes are checked first, b/c a power-on reset also sets:
+ * POR (Power-On Reset); chip lost power and came back (cold start),
+ * BOR (Brown-Out Reset); supply voltage dipped too low for a moment so chip reset itself to stay safe, and
+ * PIN (Reset from the NRST pin); someone pressed reset button
+ * flags (
+ * */
+static WatchdogResetReason_t Watchdog_ReadResetReason(void)
+{
+    uint32_t flags = RCC_CSR_REGISTER;/* uint32_t: a 32-bit whole number;
+    											   copies the register into a variable
+    											   so the flags are saved before
+    											   anything clears them */
+            /*"&" keeps only one bit.*/
+    if ((flags & RCC_CSR_IWDGRSTF) != 0u) { return WATCHDOG_RESET_IWDG; }/*Is the IWDG flag on?
+    																							   Yes: the watchdog timer reset the chip */
+    if ((flags & RCC_CSR_WWDGRSTF) != 0u) { return WATCHDOG_RESET_WWDG; }/*Is the window watchdog flag on?
+    																	   Yes: the window watchdog reset the chip */
+
+    if ((flags & RCC_CSR_LPWRRSTF) != 0u) { return WATCHDOG_RESET_LOW_POWER; }/*Is the low-power reset flag on?
+    																		    Yes: a low-power mode reset the chip*/
+
+    if ((flags & RCC_CSR_SFTRSTF)  != 0u) { return WATCHDOG_RESET_SOFTWARE; }/* Is the software reset flag on?
+    																			Yes: the firmware asked for the reset*/
+
+    if ((flags & RCC_CSR_PORRSTF)  != 0u) { return WATCHDOG_RESET_POWER_ON; }/*Is the power-on flag on? Checked before BOR and PIN
+    																		   Yes: power was applied (a cold start)*/
+
+    if ((flags & RCC_CSR_BORRSTF)  != 0u) { return WATCHDOG_RESET_BROWNOUT; }/* Is the brown-out flag on?
+																				Yes: the supply voltage dipped too low*/
+
+    if ((flags & RCC_CSR_PINRSTF)  != 0u) { return WATCHDOG_RESET_PIN; }/*Is the reset button flag on? Last, since other resets set it
+    																	  Yes: someone pressed the reset button*/
+
+    return WATCHDOG_RESET_UNKNOWN;/*No flag was on, so the reason is unknown*/
+}
+/*--------------------------------------------------------------------------------------------*/
 /*Watchdog_Init*/
-/*Asks FreeRTOS to create supervisor task; returns true only if FreeRTOS succeeded*/
-/*Nothing checks a channel until Init has run*/
+/*Saves the reset value*/
+/*Returns true if setup worked, false if it failed*/
 bool Watchdog_Init(void)
 {
-    BaseType_t created = xTaskCreate(Watchdog_SupervisorTask, "watchdog",
-                                     configMINIMAL_STACK_SIZE * 2U, NULL,
-                                     SUPERVISOR_PRIORITY, NULL);
+    s_reset_reason = Watchdog_ReadResetReason();/*latch why the board last reset*/
+
+                 /* "|=" turns on one bit and leaves the others alone*/
+    RCC_CSR_REGISTER |= RCC_CSR_RMVF;/* RMVF clears the flags so the next reset shows its own cause */
+
+  /*BaseType_t = a FreeRTOS whole-number type*/
+    BaseType_t created = xTaskCreate(Watchdog_SupervisorTask, "watchdog",/*fcn the task runs*/
+                                     configMINIMAL_STACK_SIZE * 2U, NULL,/*stack (memory), in words*/
+                                     SUPERVISOR_PRIORITY, NULL);/*task priority (4); NULL: no handle needed back*/
+                     /*pdPASS = FreeRTOS's "success" value*/
     return (created == pdPASS);/*true only if FreeRTOS created the supervisor task*/
+}
+/*--------------------------------------------------------------------------------------------*/
+/*Watchdog_GetResetReason*/
+/*Returns the reset value*/
+/*Signature from .h: WatchdogResetReason_t Watchdog_GetResetReason(void)*/
+/*Lets other subsystems ask why the board last reset*/
+WatchdogResetReason_t Watchdog_GetResetReason(void)
+{
+    /* Hand back the value Watchdog_Init saved earlier */
+    return s_reset_reason;
 }
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_IsHealthy*/
