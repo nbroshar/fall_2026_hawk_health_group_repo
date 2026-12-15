@@ -20,7 +20,6 @@ typedef struct {
 /* Table where the watchdog stores what it knows about each channel.
  * It must stay above every function that uses it, because C reads a file top to bottom. */
 static WatchdogChannel_t s_channels[WATCHDOG_MAX_CHANNELS];
-
 /*--------------------------------------------------------------------------------------------*/
 /* Watchdog_Register*/
 /* A task calls this once and receives its handle (the channel number),
@@ -79,9 +78,7 @@ Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle)/*Wat
 			WATCHDOG_CH_OK,         // kicking on time
 			WATCHDOG_CH_TIMED_OUT   //missed its timeout_ms
 		} Watchdog_ChannelStatus_t;*/
-
 /*--------------------------------------------------------------------------------------------*/
-
 /*Watchdog_Deregister*/
 /*Frees a channel row so supervisor stops monitoring it and the handle can be registered again*/
 /*Signature from .h: void Watchdog_Kick(WatchdogHandle_t handle);*/
@@ -100,7 +97,6 @@ void Watchdog_Deregister(WatchdogHandle_t handle)
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_SupervisorTask*/
 /*Wakes every 100ms(WATCHDOG_CHECK_ERIOD_MS 100u in hh_watchdog.h) and checks if any registered channel has gone too long w/out a kick*/
-
 static void Watchdog_SupervisorTask(void *pv)
 {
     (void)pv;
@@ -144,4 +140,16 @@ bool Watchdog_Init(void)
     return (created == pdPASS);/*true only if FreeRTOS created the supervisor task*/
 }
 /*--------------------------------------------------------------------------------------------*/
-
+/*Watchdog_IsHealthy*/
+/*Signature from .h: bool Watchdog_IsHealthy(void);*/
+/*Returns false as soon as one registered channel is not OK; empty rows are skipped*/
+bool Watchdog_IsHealthy(void)
+{
+    for (uint32_t index = 0u; index < WATCHDOG_MAX_CHANNELS; index++) {
+        if (s_channels[index].in_use != 0u &&/*only registered channels count*/
+            s_channels[index].status != WATCHDOG_CH_OK) {/*a TIMED_OUT channel makes the whole system unhealthy*/
+            return false;
+        }
+    }
+    return true;/*every registered channel is OK (also true when no channel is registered)*/
+}
