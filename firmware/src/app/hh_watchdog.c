@@ -26,6 +26,16 @@
 static WatchdogResetReason_t s_reset_reason = WATCHDOG_RESET_UNKNOWN;/*static = private to this file.
 																	   Holds: reason that Watchdog_Init finds.
 																	   Starts: as UNKNOWN */
+
+#define IWDG_KEY_REGISTER (*(volatile uint32_t *)0x40003000u)/*KR*/
+#define IWDG_PRESCALER_REGISTER (*(volatile uint32_t *)0x40003004u)/*PR*/
+#define IWDG_RELOAD_REGISTER (*(volatile uint32_t *)0x40003008u)/*RLR*/
+#define IWDG_STATUS_REGISTER (*(volatile uint32_t *)0x4000300Cu)/*SR*/
+#define IWDG_KEY_UNLOCK 0x5555u/*Unlock PR and RLR writes*/
+#define IWDG_KEY_RELOAD 0xAAAAu/*Reload the counter (kick)*/
+#define IWDG_KEY_START 0xCCCCu/*Start the IWDG*/
+#define IWDG_PRESCALER_CODE 3u/*Code 3 = divide LSI by 32*/
+#define IWDG_RELOAD_VALUE 174u/*RLR; N = 175. PROVISIONAL*/
 /*--------------------------------------------------------------------------------------------*/
 typedef struct {
     uint8_t                  in_use;      /* field_1: 1 = a task registered this channel */
@@ -114,37 +124,46 @@ void Watchdog_Deregister(WatchdogHandle_t handle)
 	taskEXIT_CRITICAL();
 }
 /*--------------------------------------------------------------------------------------------*/
+static volatile bool s_watchdog_started = false;/*True after Start*/
 /*Watchdog_SupervisorTask*/
-/*Wakes every 100ms(WATCHDOG_CHECK_ERIOD_MS 100u in hh_watchdog.h) and checks if any registered channel has gone too long w/out a kick*/
-static void Watchdog_SupervisorTask(void *pv)
+/*Flags timed-out channels and refreshes the IWDG while all are OK*/
+static void Watchdog_SupervisorTask(void *pv)/*FreeRTOS task body*/
 {
-    (void)pv;
-    for (;;) {
-        for (uint32_t index = 0u; index < WATCHDOG_MAX_CHANNELS; index++) {/*WATCHDOG_MAX_CHANNELS: 10u*/
-            if (s_channels[index].in_use != 0u) {/*registered channel follow-on actions*/
-            	TickType_t last_kick = s_channels[index].last_kick;/*read the kick time first*/
-            	TickType_t now = xTaskGetTickCount();/*then read the clock, so now is never older than last_kick*/
-                TickType_t gap = now - last_kick;/*unsigned subtraction stays correct across a wrap*/
-
-                if (gap > pdMS_TO_TICKS(s_channels[index].timeout_ms) &&/*logical AND: both statements must be true*/
-                    s_channels[index].status != WATCHDOG_CH_TIMED_OUT) {/*is status not equal to 2?*/
-                														/*report each timeout once*/
-                							/*.h: 2 = WATCHDOG_CH_TIMED_OUT*/
-                    s_channels[index].status = WATCHDOG_CH_TIMED_OUT;
-                    hh_print("[HH] watchdog TIMEOUT ch=");
-                    hh_print_u32(index);
-                    hh_print(" at tick=");
-                    hh_print_u32((uint32_t)now);
-                    hh_println("");
-                    if (s_channels[index].on_timeout != NULL) {   /*the header: optional per-channel callback, runs in this supervisor task, so keep it short */
-                        s_channels[index].on_timeout((WatchdogHandle_t)index, s_channels[index].name);
-                    } else {
-                        /*stop refreshing the IWDG. Added w/Watchdog_Start*/
+    (void)pv;/*pv unused; silences the compiler warning*/
+    for (;;) {/*Run forever*/
+        bool all_healthy = true;/*Assume OK until a channel is not*/
+        for (uint32_t index = 0u;/*Begin at slot 0*/
+             index < WATCHDOG_MAX_CHANNELS; index++) {/*Every slot*/
+            if (s_channels[index].in_use != 0u) {/*Registered only*/
+                TickType_t last_kick =
+                    s_channels[index].last_kick;/*Kick time first*/
+                TickType_t now = xTaskGetTickCount();/*Then the clock*/
+                TickType_t gap = now - last_kick;/*Wrap-safe subtraction*/
+                if (gap > pdMS_TO_TICKS(s_channels[index].timeout_ms) &&
+                    s_channels[index].status !=
+                    WATCHDOG_CH_TIMED_OUT) {/*Newly late*/
+                    s_channels[index].status =
+                        WATCHDOG_CH_TIMED_OUT;/*Mark it late*/
+                    hh_print("[HH] watchdog TIMEOUT ch=");/*Message start*/
+                    hh_print_u32(index);/*Channel number*/
+                    hh_print(" at tick=");/*Label*/
+                    hh_print_u32((uint32_t)now);/*Tick count*/
+                    hh_println("");/*End the line*/
+                    if (s_channels[index].on_timeout != NULL) {/*Callback?*/
+                        s_channels[index].on_timeout(
+                            (WatchdogHandle_t)index,
+                            s_channels[index].name);/*Run callback*/
                     }
+                }
+                if (s_channels[index].status != WATCHDOG_CH_OK) {/*Not OK?*/
+                    all_healthy = false;/*Withhold the refresh*/
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(WATCHDOG_CHECK_PERIOD_MS));/*sleep until the next check*/
+        if (s_watchdog_started && all_healthy) {/*Started, all OK?*/
+            IWDG_KEY_REGISTER = IWDG_KEY_RELOAD;/*Refresh the IWDG*/
+        }
+        vTaskDelay(pdMS_TO_TICKS(WATCHDOG_CHECK_PERIOD_MS));/*Sleep 100 ms*/
     }
 }
 /*--------------------------------------------------------------------------------------------*/
@@ -215,6 +234,19 @@ WatchdogResetReason_t Watchdog_GetResetReason(void)
     return s_reset_reason;
 }
 /*--------------------------------------------------------------------------------------------*/
+/*Watchdog_StartHardware*/
+/*Starts the IWDG and sets its timeout (RM0410 section 30.3.2)*/
+static void Watchdog_StartHardware(void)/*Private: only Start calls it*/
+{
+    IWDG_KEY_REGISTER = IWDG_KEY_START;           /*1. Start the IWDG*/
+    IWDG_KEY_REGISTER = IWDG_KEY_UNLOCK;          /*2. Allow PR and RLR writes*/
+    IWDG_PRESCALER_REGISTER = IWDG_PRESCALER_CODE;/*3. Divide by 32*/
+    IWDG_RELOAD_REGISTER = IWDG_RELOAD_VALUE;     /*4. Set the start value*/
+    while (IWDG_STATUS_REGISTER != 0u) {          /*5. Wait until SR (IWDG's status register is 0*/
+    }
+    IWDG_KEY_REGISTER = IWDG_KEY_RELOAD;          /*6. Load the counter*/
+}
+/*--------------------------------------------------------------------------------------------*/
 /*Watchdog_Start*/
 /*Resets every channel's clock to now and prints the channel count*/
 bool Watchdog_Start(void)/*Called once, after all register*/
@@ -233,6 +265,8 @@ bool Watchdog_Start(void)/*Called once, after all register*/
     hh_print("[HH] watchdog started, ");/*Print the first part*/
     hh_print_u32(channel_count);/*Print the number*/
     hh_println(" channels");/*Print the end, then new line*/
+    Watchdog_StartHardware();/*Start the IWDG last; it can't be stopped once it's runnign*/
+    s_watchdog_started = true;/*Supervisor may now refresh the IWDG*/
     return true;/*No failure possible yet: success*/
 }
 /*--------------------------------------------------------------------------------------------*/
