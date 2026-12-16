@@ -7,7 +7,7 @@
 
 #define SUPERVISOR_PRIORITY 4u/*Used: by Watchdog_Init*/
 
-/* RCC_CSR (Reset and Clock Control, Control/Status Register): Memory map in RM0410 section 5.3.21*/
+/*RCC_CSR (Reset and Clock Control, Control/Status Register): Memory map in RM0410 section 5.3.21*/
 #define RCC_CSR_REGISTER (*(volatile uint32_t *)0x40023874u)/*RCC base 0x40023800 + offset 0x74(RCC_CSR register)
 															  volatile = the value can change by
 															  itself, so read it fresh */
@@ -36,13 +36,13 @@ typedef struct {
     Watchdog_TimeoutCb_t on_timeout;      /* function to call on timeout; NULL means the default action */
 } WatchdogChannel_t;
 
-/* Table where the watchdog stores what it knows about each channel.
- * It must stay above every function that uses it, because C reads a file top to bottom. */
+/*Table where the watchdog stores what it knows about each channel.
+ *It must stay above every function that uses it, because C reads a file top to bottom*/
 static WatchdogChannel_t s_channels[WATCHDOG_MAX_CHANNELS];
 /*--------------------------------------------------------------------------------------------*/
-/* Watchdog_Register*/
-/* A task calls this once and receives its handle (the channel number),
- * or WATCHDOG_INVALID_HANDLE when registration fails. */
+/*Watchdog_Register*/
+/*A task calls this once and receives its handle (the channel number),
+ *or WATCHDOG_INVALID_HANDLE when registration fails*/
 WatchdogHandle_t Watchdog_Register(const Watchdog_ChannelConfig_t *config)
 {
     if (config == NULL) {/*no config was given: check first, because reading through NULL crashes */
@@ -136,10 +136,10 @@ static void Watchdog_SupervisorTask(void *pv)
                     hh_print(" at tick=");
                     hh_print_u32((uint32_t)now);
                     hh_println("");
-                    if (s_channels[index].on_timeout != NULL) {   /* the header: optional per-channel callback, runs in this supervisor task, so keep it short */
+                    if (s_channels[index].on_timeout != NULL) {   /*the header: optional per-channel callback, runs in this supervisor task, so keep it short */
                         s_channels[index].on_timeout((WatchdogHandle_t)index, s_channels[index].name);
                     } else {
-                        /*stop refreshing the IWDG. Added w/Watchdog_Start. */
+                        /*stop refreshing the IWDG. Added w/Watchdog_Start*/
                     }
                 }
             }
@@ -159,7 +159,7 @@ static void Watchdog_SupervisorTask(void *pv)
  * */
 static WatchdogResetReason_t Watchdog_ReadResetReason(void)
 {
-    uint32_t flags = RCC_CSR_REGISTER;/* uint32_t: a 32-bit whole number;
+    uint32_t flags = RCC_CSR_REGISTER;/*uint32_t: a 32-bit whole number;
     											   copies the register into a variable
     											   so the flags are saved before
     											   anything clears them */
@@ -172,13 +172,13 @@ static WatchdogResetReason_t Watchdog_ReadResetReason(void)
     if ((flags & RCC_CSR_LPWRRSTF) != 0u) { return WATCHDOG_RESET_LOW_POWER; }/*Is the low-power reset flag on?
     																		    Yes: a low-power mode reset the chip*/
 
-    if ((flags & RCC_CSR_SFTRSTF)  != 0u) { return WATCHDOG_RESET_SOFTWARE; }/* Is the software reset flag on?
-    																			Yes: the firmware asked for the reset*/
+    if ((flags & RCC_CSR_SFTRSTF)  != 0u) { return WATCHDOG_RESET_SOFTWARE; }/*Is the software reset flag on?
+    																		Yes: the firmware asked for the reset*/
 
     if ((flags & RCC_CSR_PORRSTF)  != 0u) { return WATCHDOG_RESET_POWER_ON; }/*Is the power-on flag on? Checked before BOR and PIN
     																		   Yes: power was applied (a cold start)*/
 
-    if ((flags & RCC_CSR_BORRSTF)  != 0u) { return WATCHDOG_RESET_BROWNOUT; }/* Is the brown-out flag on?
+    if ((flags & RCC_CSR_BORRSTF)  != 0u) { return WATCHDOG_RESET_BROWNOUT; }/*Is the brown-out flag on?
 																				Yes: the supply voltage dipped too low*/
 
     if ((flags & RCC_CSR_PINRSTF)  != 0u) { return WATCHDOG_RESET_PIN; }/*Is the reset button flag on? Last, since other resets set it
@@ -195,7 +195,7 @@ bool Watchdog_Init(void)
     s_reset_reason = Watchdog_ReadResetReason();/*latch why the board last reset*/
 
                  /* "|=" turns on one bit and leaves the others alone*/
-    RCC_CSR_REGISTER |= RCC_CSR_RMVF;/* RMVF clears the flags so the next reset shows its own cause */
+    RCC_CSR_REGISTER |= RCC_CSR_RMVF;/*RMVF clears the flags so the next reset shows its own cause */
 
   /*BaseType_t = a FreeRTOS whole-number type*/
     BaseType_t created = xTaskCreate(Watchdog_SupervisorTask, "watchdog",/*fcn the task runs*/
@@ -211,8 +211,29 @@ bool Watchdog_Init(void)
 /*Lets other subsystems ask why the board last reset*/
 WatchdogResetReason_t Watchdog_GetResetReason(void)
 {
-    /* Hand back the value Watchdog_Init saved earlier */
+    /*Hand back the value Watchdog_Init saved earlier */
     return s_reset_reason;
+}
+/*--------------------------------------------------------------------------------------------*/
+/*Watchdog_Start*/
+/*Resets every channel's clock to now and prints the channel count*/
+bool Watchdog_Start(void)/*Called once, after all register*/
+{
+    uint32_t channel_count = 0u;/*Counts registered channels*/
+    taskENTER_CRITICAL();/*Block task switches while editing*/
+    TickType_t now = xTaskGetTickCount();/*Read the clock once*/
+    for (uint32_t index = 0u;/*Begin at slot 0*/
+         index < WATCHDOG_MAX_CHANNELS; index++) {/*Every slot*/
+        if (s_channels[index].in_use != 0u) {/*Registered only*/
+            s_channels[index].last_kick = now;/*Kicked just now*/
+            channel_count++;/*Count this channel*/
+        }
+    }
+    taskEXIT_CRITICAL();/*Allow task switches again*/
+    hh_print("[HH] watchdog started, ");/*Print the first part*/
+    hh_print_u32(channel_count);/*Print the number*/
+    hh_println(" channels");/*Print the end, then new line*/
+    return true;/*No failure possible yet: success*/
 }
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_IsHealthy*/
