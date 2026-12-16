@@ -110,7 +110,7 @@ Watchdog_ChannelStatus_t Watchdog_GetChannelStatus(WatchdogHandle_t handle)/*Wat
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_Deregister*/
 /*Frees a channel row so supervisor stops monitoring it and the handle can be registered again*/
-/*Signature from .h: void Watchdog_Kick(WatchdogHandle_t handle);*/
+/*Signature from .h: void Watchdog_Deregister(WatchdogHandle_t handle);*/
 void Watchdog_Deregister(WatchdogHandle_t handle)
 {
 	if (handle >= WATCHDOG_MAX_CHANNELS || s_channels[handle].in_use == 0u) {
@@ -168,13 +168,12 @@ static void Watchdog_SupervisorTask(void *pv)/*FreeRTOS task body*/
 }
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_ReadResetReason*/
-/*Helper: reads the chip's reset flags and picks one reasonr*/
+/*Helper: reads the chip's reset flags and picks one reasons*/
 /*Reset value: what the register RCC_CSR (0x0E000000; written in hex "base 16") holds right after the chip powers up*/
-/*Reads the RCC_CSR flags and picks on reason. The specific causes are checked first, b/c a power-on reset also sets:
+/*Reads the RCC_CSR flags and picks one reason. The specific causes are checked first, b/c a power-on reset also sets:
  * POR (Power-On Reset); chip lost power and came back (cold start),
  * BOR (Brown-Out Reset); supply voltage dipped too low for a moment so chip reset itself to stay safe, and
  * PIN (Reset from the NRST pin); someone pressed reset button
- * flags (
  * */
 static WatchdogResetReason_t Watchdog_ReadResetReason(void)
 {
@@ -242,7 +241,7 @@ static void Watchdog_StartHardware(void)/*Private: only Start calls it*/
     IWDG_KEY_REGISTER = IWDG_KEY_UNLOCK;          /*2. Allow PR and RLR writes*/
     IWDG_PRESCALER_REGISTER = IWDG_PRESCALER_CODE;/*3. Divide by 32*/
     IWDG_RELOAD_REGISTER = IWDG_RELOAD_VALUE;     /*4. Set the start value*/
-    while (IWDG_STATUS_REGISTER != 0u) {          /*5. Wait until SR (IWDG's status register is 0*/
+    while (IWDG_STATUS_REGISTER != 0u) {          /*5. Wait until SR (IWDG's status register) is 0*/
     }
     IWDG_KEY_REGISTER = IWDG_KEY_RELOAD;          /*6. Load the counter*/
 }
@@ -265,7 +264,7 @@ bool Watchdog_Start(void)/*Called once, after all register*/
     hh_print("[HH] watchdog started, ");/*Print the first part*/
     hh_print_u32(channel_count);/*Print the number*/
     hh_println(" channels");/*Print the end, then new line*/
-    Watchdog_StartHardware();/*Start the IWDG last; it can't be stopped once it's runnign*/
+    Watchdog_StartHardware();/*Start the IWDG last; it can't be stopped once it's running*/
     s_watchdog_started = true;/*Supervisor may now refresh the IWDG*/
     return true;/*No failure possible yet: success*/
 }
