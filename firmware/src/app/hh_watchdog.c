@@ -52,14 +52,25 @@ static WatchdogChannel_t s_channels[WATCHDOG_MAX_CHANNELS];
 /*--------------------------------------------------------------------------------------------*/
 /*Watchdog_Register*/
 /*A task calls this once and receives its handle (the channel number),
- *or WATCHDOG_INVALID_HANDLE when registration fails*/
+ *or WATCHDOG_INVALID_HANDLE when registration fails; every failure prints a line*/
 WatchdogHandle_t Watchdog_Register(const Watchdog_ChannelConfig_t *config)
 {
     if (config == NULL) {/*no config was given: check first, because reading through NULL crashes */
+        hh_println("[HH] watchdog register FAILED: no config given");/*no name exists to print*/
         return WATCHDOG_INVALID_HANDLE;
     }
+    const char *name = (config->name != NULL) ? config->name : "(no name)";/*printing a NULL name could crash, so use a stand-in*/
     if (config->timeout_ms < WATCHDOG_MIN_TIMEOUT_MS ||/*timeout too small*/
         config->timeout_ms > WATCHDOG_MAX_TIMEOUT_MS) {/*timeout too large*/
+        hh_print("[HH] watchdog register FAILED: ");/*message start*/
+        hh_print(name);/*which subsystem*/
+        hh_print(" timeout_ms=");/*label*/
+        hh_print_u32(config->timeout_ms);/*the timeout it asked for*/
+        hh_print(" allowed ");/*label*/
+        hh_print_u32(WATCHDOG_MIN_TIMEOUT_MS);/*smallest allowed*/
+        hh_print(" to ");/*label*/
+        hh_print_u32(WATCHDOG_MAX_TIMEOUT_MS);/*largest allowed*/
+        hh_println(" ms");/*end the line*/
         return WATCHDOG_INVALID_HANDLE;
     }
 
@@ -77,6 +88,9 @@ WatchdogHandle_t Watchdog_Register(const Watchdog_ChannelConfig_t *config)
         }
         taskEXIT_CRITICAL();/*this row was taken: leave the critical section, try the next row*/
     }
+    hh_print("[HH] watchdog register FAILED: ");/*message start*/
+    hh_print(name);/*which subsystem*/
+    hh_println(" no free channel");/*every row is taken*/
     return WATCHDOG_INVALID_HANDLE;/*no free channel*/
 }
 /*--------------------------------------------------------------------------------------------*/
