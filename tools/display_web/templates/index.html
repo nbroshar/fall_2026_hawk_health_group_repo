@@ -12,8 +12,13 @@
     <div class="brand">HawkHealth</div>
     <div class="meta">Patient ID: <b>PAT-001</b></div>
     <div class="meta" id="clock"></div>
+    <div class="switch" id="modeSwitch" role="group" aria-label="Data source">
+      <button type="button" data-mode="alert">ALERT queue</button>
+      <button type="button" data-mode="demo">Test demo</button>
+    </div>
     <div id="overall" class="off">OVERALL: --</div>
   </header>
+  <div id="scenario" class="scenario" hidden></div>
 
   <div class="main">
     <div class="cards">

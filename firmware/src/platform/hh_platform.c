@@ -12,12 +12,17 @@
 #define USART3_RDR   REG(0x40004824u)
 #define USART3_TDR   REG(0x40004828u)
 #define LED_PIN      0u
+#define GPIOD_MODER  REG(0x40020C00u)
+#define GPIOD_AFRH   REG(0x40020C24u)
+
 void hh_platform_init(void){
-    RCC_AHB1ENR |= (1u<<1);
-    RCC_APB1ENR |= (1u<<18);
+    RCC_AHB1ENR |= (1u<<1) | (1u<<3);          /* GPIOB + GPIOD clocks */
+    RCC_APB1ENR |= (1u<<18);                   /* USART3 clock */
     GPIOB_MODER  = (GPIOB_MODER & ~(3u<<(LED_PIN*2))) | (1u<<(LED_PIN*2));
+    GPIOD_MODER  = (GPIOD_MODER & ~(0xFu<<16)) | (0xAu<<16);  /* PD8, PD9 = alt function */
+    GPIOD_AFRH   = (GPIOD_AFRH  & ~0xFFu) | 0x77u;            /* AF7 = USART3 */
     USART3_BRR   = 0x8Bu;
-    USART3_CR1   = (1u<<3)|(1u<<2)|(1u<<0);   /* TE | RE | UE */
+    USART3_CR1   = (1u<<3)|(1u<<2)|(1u<<0);    /* TE | RE | UE */
 }
 void hh_putc(char c){ while(!(USART3_ISR&(1u<<7))){} USART3_TDR=(uint32_t)(uint8_t)c; }
 void hh_led_toggle(void){ GPIOB_ODR ^= (1u<<LED_PIN); }

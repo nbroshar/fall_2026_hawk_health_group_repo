@@ -51,6 +51,8 @@ async function tick() {
   let d;
   try { d = await (await fetch("/state")).json(); } catch { d = { stale: true, vitals: null }; }
   document.body.classList.toggle("stale", d.stale);
+  window.lastState = d;
+  paintSwitch(d);
 
   const overall = document.getElementById("overall");
   const alerts = [], sensors = [];
@@ -92,8 +94,46 @@ async function tick() {
     alerts.join("") || `<li class="empty">No active alerts</li>`;
   document.getElementById("sensors").innerHTML = sensors.join("");
   document.getElementById("health").innerHTML =
-    li(d.connected ? "ok" : "off", "Renode link", d.connected ? "connected" : "disconnected") +
-    li(d.stale ? "crit" : "ok", "Display data", d.stale ? "STALE" : "live (4 Hz)");
+    li(d.connected ? "ok" : "off", `${d.source || "Board"} link`, d.connected ? "connected" : "disconnected") +
+    li(rateClass(d), "Refresh rate", rateText(d));
 }
 setInterval(tick, 250);
 tick();
+
+/* data-source switch: ALERT queue <-> Test demo (DisplayTask changes mode) */
+var pendingMode = null;
+document.querySelectorAll("#modeSwitch button").forEach(b => {
+  b.addEventListener("click", async () => {
+    pendingMode = b.dataset.mode;
+    paintSwitch(window.lastState || {});
+    try {
+      const r = await fetch("/mode", { method: "POST", headers: { "Content-Type": "application/json" },
+                                       body: JSON.stringify({ mode: b.dataset.mode }) });
+      if (!r.ok) pendingMode = null;
+    } catch { pendingMode = null; }
+  });
+});
+function paintSwitch(d) {
+  if (pendingMode && d.mode === pendingMode) pendingMode = null;   // board confirmed
+  document.querySelectorAll("#modeSwitch button").forEach(b => {
+    b.classList.toggle("on", d.mode === b.dataset.mode);
+    b.classList.toggle("wait", pendingMode === b.dataset.mode);
+    b.disabled = !d.can_switch;
+    b.title = d.can_switch ? "" : "Connect to Renode or the board to switch";
+  });
+  const sc = document.getElementById("scenario");
+  if (d.mode === "demo" && d.scenario) { sc.hidden = false; sc.textContent = "Test demo: " + d.scenario; }
+  else { sc.hidden = true; }
+}
+
+/* live refresh rate, measured from the readings that actually arrive */
+function rateClass(d) {
+  if (d.stale) return "crit";
+  const hz = d.rate_hz || 0;
+  return hz >= 2 ? "ok" : hz > 0 ? "warn" : "crit";
+}
+function rateText(d) {
+  if (d.stale) return "STALE";
+  const hz = d.rate_hz || 0;
+  return hz > 0 ? `${hz.toFixed(1)} Hz (need ≥ 2)` : "measuring…";
+}

@@ -1,25 +1,29 @@
 """
 HawkHealth DISPLAY - Flask web page (Christian Sivongxay)
 
-Reads the Renode UART over a TCP socket, picks out the [DISPLAY] lines,
-and serves a live dashboard at http://localhost:5000
+Reads the board's UART, picks out the [DISPLAY] lines,
+and serves a live dashboard at http://localhost:5000 (opens it in your browser).
 
-  python app.py          # connect to Renode on localhost:3456
-  python app.py --demo   # no Renode, fake data (for working on the page)
+The page itself lives in templates/index.html, static/style.css and static/dashboard.js.
+
+  python app.py                 # Renode: connect to its UART socket on localhost:3456
+  python app.py --serial COM5   # real board: read the ST-LINK virtual COM port
+  python app.py --demo          # no board at all, fake data (for working on the page)
 """
+import argparse
 import re
 import socket
-import sys
 import threading
 import time
 import random
 from collections import deque
 
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template, request
 
 HOST, PORT = "localhost", 3456
 HISTORY_S = 300          # keep 5 minutes for the trend graphs
 STALE_S = 1.0            # no new reading for 1 s -> page shows LINK LOST
+RATE_WINDOW_S = 5.0      # measure the refresh rate over the last 5 s
 
 LINE_RE = re.compile(
     r"\[DISPLAY(?: STUB)?\] temp=(-?[\d.]+) C (\w+) \| "
@@ -28,11 +32,27 @@ LINE_RE = re.compile(
 
 app = Flask(__name__)
 lock = threading.Lock()
-state = {"vitals": None, "last_rx": 0.0, "connected": False}
+state = {"vitals": None, "last_rx": 0.0, "connected": False, "source": "Renode",
+         "mode": None, "scenario": None}
+MODE_RE = re.compile(r"\[DISPLAY\] mode: (demo|alert)")
+STEP_RE = re.compile(r"\[DISPLAY\] stub scenario: (.+)")
+link = {"send": None}      # writes to the board: socket or serial, set while connected
 history = {k: deque() for k in ("temp", "hr", "spo2")}
+rx_times = deque()       # arrival time of each [DISPLAY] reading, for the live Hz
 
 
 def handle_line(line):
+    mm = MODE_RE.search(line)
+    if mm:
+        with lock:
+            state["mode"] = mm.group(1)
+            state["scenario"] = "starting" if mm.group(1) == "demo" else None
+        return
+    sm = STEP_RE.search(line)
+    if sm:
+        with lock:
+            state["scenario"] = sm.group(1).strip()
+        return
     m = LINE_RE.search(line)
     if not m:
         return
@@ -46,6 +66,9 @@ def handle_line(line):
     with lock:
         state["vitals"] = vitals
         state["last_rx"] = now
+        rx_times.append(now)
+        while rx_times and now - rx_times[0] > RATE_WINDOW_S:
+            rx_times.popleft()
         for k, v in vitals.items():
             h = history[k]
             if v["level"] != "BAD":            # don't graph garbage
@@ -62,6 +85,7 @@ def renode_reader():
                 s.settimeout(None)
                 with lock:
                     state["connected"] = True
+                    link["send"] = s.sendall
                 print(f"[flask] connected to Renode on {HOST}:{PORT}")
                 buf = b""
                 while True:
@@ -76,7 +100,31 @@ def renode_reader():
             pass
         with lock:
             state["connected"] = False
+            link["send"] = None
         print("[flask] waiting for Renode...")
+        time.sleep(1)
+
+
+def serial_reader(port, baud):
+    """Read the real board over USB serial; reopen it if it's unplugged."""
+    import serial   # pip install pyserial
+    while True:
+        try:
+            with serial.Serial(port, baud, timeout=1) as ser:
+                with lock:
+                    state["connected"] = True
+                    link["send"] = ser.write
+                print(f"[flask] connected to board on {port} @ {baud}")
+                while True:
+                    raw = ser.readline()          # b"" on timeout, keep looping
+                    if raw:
+                        handle_line(raw.decode(errors="ignore"))
+        except (serial.SerialException, OSError) as e:
+            print(f"[flask] {port}: {e}")
+        with lock:
+            state["connected"] = False
+            link["send"] = None
+        print(f"[flask] waiting for board on {port}...")
         time.sleep(1)
 
 
@@ -99,6 +147,17 @@ def demo_reader():
         time.sleep(0.25)
 
 
+def measured_rate():
+    """Readings per second over the last RATE_WINDOW_S seconds (call with lock held)."""
+    now = time.time()
+    while rx_times and now - rx_times[0] > RATE_WINDOW_S:
+        rx_times.popleft()
+    if len(rx_times) < 2:
+        return 0.0
+    span = rx_times[-1] - rx_times[0]
+    return round((len(rx_times) - 1) / span, 1) if span > 0 else 0.0
+
+
 @app.route("/state")
 def get_state():
     with lock:
@@ -107,242 +166,61 @@ def get_state():
             "vitals": state["vitals"],
             "stale": stale,
             "connected": state["connected"],
+            "source": state["source"],
+            "mode": state["mode"],
+            "scenario": state["scenario"],
+            "can_switch": link["send"] is not None,
             "history": {k: [v for _, v in h] for k, h in history.items()},
+            "rate_hz": measured_rate(),
         })
+
+
+@app.route("/mode", methods=["POST"])
+def set_mode():
+    """Dashboard switch: tell DisplayTask to play the test scenario or read ALERT."""
+    mode = (request.get_json(silent=True) or {}).get("mode")
+    if mode not in ("demo", "alert"):
+        return jsonify({"ok": False, "error": "mode must be demo or alert"}), 400
+    with lock:
+        send = link["send"]
+    if send is None:
+        return jsonify({"ok": False, "error": "board not connected"}), 503
+    try:
+        send(b"D" if mode == "demo" else b"A")
+    except OSError as e:
+        return jsonify({"ok": False, "error": str(e)}), 503
+    return jsonify({"ok": True})
 
 
 @app.route("/")
 def index():
-    return render_template_string(PAGE)
+    return render_template("index.html")
 
 
-PAGE = r"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HawkHealth Display</title>
-<style>
-  :root {
-    --bg: #eef2f7; --panel: #ffffff; --ink: #1c2633; --muted: #6b7686; --line: #d5dce6;
-    --ok: #2e8b57;  --ok-bg: #e6f4ec;
-    --warn: #c98a00; --warn-bg: #fff4d6;
-    --crit: #c62828; --crit-bg: #fde4e4;
-    --off: #7a8494; --off-bg: #eceff3;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font-family: "Segoe UI", system-ui, sans-serif; }
-  .wrap { max-width: 1200px; margin: 0 auto; padding: 16px; }
-
-  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-           background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
-           padding: 12px 18px; }
-  .brand { font-size: 24px; font-weight: 700; color: #1f4e8c; }
-  .meta { color: var(--muted); font-size: 15px; }
-  .meta b { color: var(--ink); font-weight: 600; }
-  #overall { margin-left: auto; padding: 8px 18px; border-radius: 8px; font-weight: 700;
-             letter-spacing: .5px; border: 2px solid; }
-
-  .main { display: grid; grid-template-columns: 1fr 300px; gap: 16px; margin-top: 16px; }
-  @media (max-width: 900px) { .main { grid-template-columns: 1fr; } }
-
-  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: start; }
-  @media (max-width: 700px) { .cards { grid-template-columns: 1fr; } }
-
-  .card { background: var(--panel); border: 2px solid var(--line); border-radius: 10px;
-          overflow: hidden; display: flex; flex-direction: column; }
-  .card h2 { margin: 0; padding: 10px 14px; font-size: 18px; }
-  .val { font-size: 52px; font-weight: 700; text-align: center; padding: 14px 0 4px;
-         font-variant-numeric: tabular-nums; }
-  .val small { font-size: 22px; font-weight: 600; margin-left: 4px; }
-  .badge { margin: 4px 16px 10px; padding: 6px; text-align: center; border-radius: 6px;
-           font-weight: 700; border: 1px solid; }
-  canvas { width: 100%; height: 90px; display: block; padding: 0 10px 10px; }
-  .axis { display: flex; justify-content: space-between; color: var(--muted);
-          font-size: 12px; padding: 0 12px 10px; }
-
-  .side { display: flex; flex-direction: column; gap: 16px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
-  .panel h3 { margin: 0; padding: 10px 14px; font-size: 16px; border-bottom: 1px solid var(--line);
-              background: #f5f8fc; border-radius: 10px 10px 0 0; }
-  .panel ul { list-style: none; margin: 0; padding: 8px 14px; }
-  .panel li { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; }
-  .panel li span:last-child { margin-left: auto; color: var(--muted); }
-  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
-  .empty { color: var(--muted); font-style: italic; }
-
-  /* level colors */
-  .ok   { color: var(--ok);   background: var(--ok-bg);   border-color: var(--ok); }
-  .warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn); }
-  .crit { color: var(--crit); background: var(--crit-bg); border-color: var(--crit); }
-  .off  { color: var(--off);  background: var(--off-bg);  border-color: var(--off); }
-  .card.ok h2 { background: var(--ok-bg); }   .card.ok { border-color: var(--ok); }
-  .card.warn h2 { background: var(--warn-bg); } .card.warn { border-color: var(--warn); }
-  .card.crit h2 { background: var(--crit-bg); } .card.crit { border-color: var(--crit); }
-  .card.off h2 { background: var(--off-bg); }   .card.off { border-color: var(--off); }
-  .card .val { background: var(--panel); }
-  .card.ok, .card.warn, .card.crit, .card.off { background: var(--panel); }
-  .card.ok .val { color: var(--ok); } .card.warn .val { color: var(--warn); }
-  .card.crit .val { color: var(--crit); } .card.off .val { color: var(--off); }
-  .card h2 { color: var(--ink); }
-
-  .blink { animation: blink 1s steps(2, start) infinite; }
-  @keyframes blink { to { visibility: hidden; } }
-  body.stale .card, body.stale .side { opacity: .45; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="brand">HawkHealth</div>
-    <div class="meta">Patient ID: <b>PAT-001</b></div>
-    <div class="meta" id="clock"></div>
-    <div id="overall" class="off">OVERALL: --</div>
-  </header>
-
-  <div class="main">
-    <div class="cards">
-      <div class="card off" id="card-temp">
-        <h2>Temperature</h2>
-        <div class="val"><span>--</span><small>°C</small></div>
-        <div class="badge off">--</div>
-        <canvas></canvas>
-        <div class="axis"><span>-5m</span><span>Now</span></div>
-      </div>
-      <div class="card off" id="card-hr">
-        <h2>Heart Rate</h2>
-        <div class="val"><span>--</span><small>bpm</small></div>
-        <div class="badge off">--</div>
-        <canvas></canvas>
-        <div class="axis"><span>-5m</span><span>Now</span></div>
-      </div>
-      <div class="card off" id="card-spo2">
-        <h2>SpO₂</h2>
-        <div class="val"><span>--</span><small>%</small></div>
-        <div class="badge off">--</div>
-        <canvas></canvas>
-        <div class="axis"><span>-5m</span><span>Now</span></div>
-      </div>
-    </div>
-
-    <div class="side">
-      <div class="panel"><h3 id="alerts-title">Active Alerts (0)</h3><ul id="alerts"></ul></div>
-      <div class="panel"><h3>Sensor Status</h3><ul id="sensors"></ul></div>
-      <div class="panel"><h3>System Health</h3><ul id="health"></ul></div>
-    </div>
-  </div>
-</div>
-
-<script>
-const NAMES = { temp: "Temp", hr: "HR", spo2: "SpO₂" };
-const UNITS = { temp: "°C", hr: "bpm", spo2: "%" };
-const SENSOR_NAMES = { temp: "Temp sensor", hr: "Heart rate sensor", spo2: "Pulse-ox sensor" };
-
-function cls(level) {
-  if (level === "BAD") return "off";
-  if (level.startsWith("CRITICAL")) return "crit";
-  if (level === "LOW" || level === "HIGH") return "warn";
-  return "ok";
-}
-function label(level) {
-  return level === "BAD" ? "UNAVAILABLE" : level.replace("_", " ");
-}
-function color(c) {
-  return getComputedStyle(document.documentElement).getPropertyValue("--" + c).trim();
-}
-function fmt(k, v) { return k === "hr" ? String(v) : Number(v).toFixed(1); }
-
-function drawTrend(canvas, data, c) {
-  const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  canvas.width = w * dpr; canvas.height = h * dpr;
-  const g = canvas.getContext("2d");
-  g.scale(dpr, dpr);
-  g.clearRect(0, 0, w, h);
-  g.strokeStyle = "#e1e6ee"; g.lineWidth = 1;
-  g.beginPath(); g.moveTo(0, h - 1); g.lineTo(w, h - 1); g.stroke();
-  if (data.length < 2) return;
-  let lo = Math.min(...data), hi = Math.max(...data);
-  if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
-  const pad = 6;
-  g.strokeStyle = color(c === "off" ? "off" : c); g.lineWidth = 2;
-  g.beginPath();
-  data.forEach((v, i) => {
-    const x = (i / (data.length - 1)) * w;
-    const y = pad + (1 - (v - lo) / (hi - lo)) * (h - 2 * pad);
-    i ? g.lineTo(x, y) : g.moveTo(x, y);
-  });
-  g.stroke();
-  g.fillStyle = "#6b7686"; g.font = "11px Segoe UI, sans-serif";
-  g.fillText(hi.toFixed(0), 2, 12); g.fillText(lo.toFixed(0), 2, h - 4);
-}
-
-function li(dotClass, left, right) {
-  return `<li><span class="dot" style="background:${color(dotClass)}"></span>
-          <span>${left}</span><span>${right}</span></li>`;
-}
-
-async function tick() {
-  document.getElementById("clock").textContent = new Date().toLocaleString();
-  let d;
-  try { d = await (await fetch("/state")).json(); } catch { d = { stale: true, vitals: null }; }
-  document.body.classList.toggle("stale", d.stale);
-
-  const overall = document.getElementById("overall");
-  const alerts = [], sensors = [];
-  let worst = "ok", sensorDown = false;
-
-  for (const k of ["temp", "hr", "spo2"]) {
-    const card = document.getElementById("card-" + k);
-    const v = d.vitals ? d.vitals[k] : null;
-    const lvl = v ? v.level : "BAD";
-    const c = cls(lvl);
-    card.className = "card " + c;
-    card.querySelector(".val span").textContent = (v && lvl !== "BAD") ? fmt(k, v.value) : "--";
-    const b = card.querySelector(".badge");
-    b.className = "badge " + c + (c === "crit" ? " blink" : "");
-    b.textContent = v ? label(lvl) : "--";
-    drawTrend(card.querySelector("canvas"), (d.history || {})[k] || [], c);
-
-    if (v && (c === "crit" || c === "warn"))
-      alerts.push(li(c, `${NAMES[k]} ${label(lvl)}`, `${fmt(k, v.value)} ${UNITS[k]}`));
-    sensors.push(li(lvl === "BAD" ? "off" : "ok", SENSOR_NAMES[k], lvl === "BAD" ? "UNAVAILABLE" : "OK"));
-    if (lvl === "BAD") sensorDown = true;
-    if (c === "crit") worst = "crit";
-    else if (c === "warn" && worst !== "crit") worst = "warn";
-  }
-
-  if (d.stale) {
-    overall.className = "off";
-    overall.textContent = "OVERALL: LINK LOST";
-  } else if (worst === "ok" && sensorDown) {
-    overall.className = "off";
-    overall.textContent = "OVERALL: SENSOR FAULT";
-  } else {
-    overall.className = worst;
-    overall.textContent = "OVERALL: " + { ok: "NORMAL", warn: "WARNING", crit: "CRITICAL" }[worst];
-  }
-
-  document.getElementById("alerts-title").textContent = `Active Alerts (${alerts.length})`;
-  document.getElementById("alerts").innerHTML =
-    alerts.join("") || `<li class="empty">No active alerts</li>`;
-  document.getElementById("sensors").innerHTML = sensors.join("");
-  document.getElementById("health").innerHTML =
-    li(d.connected ? "ok" : "off", "Renode link", d.connected ? "connected" : "disconnected") +
-    li(d.stale ? "crit" : "ok", "Display data", d.stale ? "STALE" : "live (4 Hz)");
-}
-setInterval(tick, 250);
-tick();
-</script>
-</body>
-</html>
-"""
 
 if __name__ == "__main__":
     import logging
+    import webbrowser
+
+    ap = argparse.ArgumentParser(description="HawkHealth DISPLAY web page")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--demo", action="store_true", help="fake data, no board")
+    src.add_argument("--serial", metavar="PORT", help="real board, e.g. COM5")
+    ap.add_argument("--baud", type=int, default=115200, help="serial baud rate")
+    ap.add_argument("--no-browser", action="store_true", help="don't open the page")
+    args = ap.parse_args()
+
+    if args.demo:
+        state["source"] = "Demo"
+        reader, reader_args = demo_reader, ()
+    elif args.serial:
+        state["source"] = args.serial
+        reader, reader_args = serial_reader, (args.serial, args.baud)
+    else:
+        reader, reader_args = renode_reader, ()
+
     logging.getLogger("werkzeug").setLevel(logging.ERROR)   # hide per-request spam
-    reader = demo_reader if "--demo" in sys.argv else renode_reader
-    threading.Thread(target=reader, daemon=True).start()
+    threading.Thread(target=reader, args=reader_args, daemon=True).start()
+    if not args.no_browser:
+        threading.Timer(1.0, webbrowser.open, ["http://localhost:5000"]).start()
     app.run(host="127.0.0.1", port=5000, debug=False)

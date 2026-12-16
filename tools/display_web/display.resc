@@ -1,0 +1,4 @@
+i $CWD/renode/hawkhealth-local.resc
+emulation CreateServerSocketTerminal 3456 "disp" false
+connector Connect sysbus.usart3 disp
+start
